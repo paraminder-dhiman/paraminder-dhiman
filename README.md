@@ -16,6 +16,7 @@ I'm a technical artist at Ubisoft, currently on Skull and Bones, where I build t
 
 **Apps**
 
+- [Zenith](https://paraminder-dhiman.github.io/zenith.html) · a living star map of all my projects, and the hub I open every day · Three.js, TypeScript, GLSL, FastAPI · [open the map](https://paraminder-dhiman.github.io/zenith/)
 - [The Last Arpeggio](https://github.com/paraminder-dhiman/last-arpeggio) · plays songs on the guitar in The Last of Us Part II from any MIDI file · Python, CustomTkinter · [download](https://github.com/paraminder-dhiman/last-arpeggio/releases/latest)
 
 How and why each one was built is on my portfolio · **[paraminder-dhiman.github.io](https://paraminder-dhiman.github.io)** · [LinkedIn](https://www.linkedin.com/in/paraminder-dhiman)
