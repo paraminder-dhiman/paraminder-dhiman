@@ -1,0 +1,30 @@
+# Redraws the cards in the README once a day. No password or token to set up:
+# GitHub gives the job a short-lived one by itself, and it can only touch this repo.
+name: Update profile cards
+
+on:
+  schedule:
+    - cron: "17 1 * * *"      # 06:47 in India
+  workflow_dispatch:           # the "Run workflow" button on the Actions tab
+  push:
+    paths: ["scripts/**"]      # after you edit the tech stack
+
+permissions:
+  contents: write
+
+jobs:
+  cards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/build_cards.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Save the cards if they changed
+        run: |
+          git add cards
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update profile cards"
+          git push
