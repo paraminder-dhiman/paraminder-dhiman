@@ -32,12 +32,13 @@ PERSONAL = ("In my own projects", [
 
 THEMES = {
     "dark": dict(ground="#212f3a", hair="#3d4e59", chip="#2b3d4a", text="#e2e5e1", muted="#a9b4b6",
-                 plate="#2b3d4a", line="#4a5d69", top="#9be0e6", left="#63c5ce", right="#3b8b94"),
+                 plate="#2b3d4a", line="#4a5d69", top="#9be0e6", left="#63c5ce", right="#3b8b94", accent="#63c5ce"),
     "light": dict(ground="#eef0ec", hair="#cdd4d3", chip="#ffffff", text="#1c2830", muted="#4a575e",
-                  plate="#ffffff", line="#c3cccb", top="#5fb6bf", left="#2b8791", right="#145b63"),
+                  plate="#ffffff", line="#c3cccb", top="#5fb6bf", left="#2b8791", right="#145b63", accent="#0f6f7a"),
 }
 WIDTH, PAD = 408, 22
 WEEKS = 12
+SHOW_GRADE = True         # False takes the grade off the numbers card
 
 ROOT = Path(__file__).resolve().parent.parent
 GLYPHS = json.loads((ROOT / "scripts" / "glyphs.json").read_text(encoding="utf-8"))
@@ -106,17 +107,47 @@ QUERY = """query($login: String!) { user(login: $login) {
     totalCount nodes { stargazerCount } } } }"""
 
 
-def ask_github():
+# What the grade needs on top. Asked separately, so if GitHub ever refuses it the other numbers still arrive.
+GRADE_QUERY = """query($login: String!) { user(login: $login) {
+  contributionsCollection { totalCommitContributions totalPullRequestReviewContributions }
+  pullRequests(first: 1) { totalCount } issues(first: 1) { totalCount } followers { totalCount } } }"""
+
+
+def ask_github(query):
     request = urllib.request.Request(
         "https://api.github.com/graphql",
-        data=json.dumps({"query": QUERY, "variables": {"login": USER}}).encode(),
+        data=json.dumps({"query": query, "variables": {"login": USER}}).encode(),
         headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
                  "Content-Type": "application/json", "User-Agent": "profile-cards"})
     with urllib.request.urlopen(request, timeout=30) as reply:
         answer = json.load(reply)
     if answer.get("errors"):
-        sys.exit(f"GitHub refused the question: {answer['errors']}")
+        raise RuntimeError(f"GitHub refused the question: {answer['errors']}")
     return answer
+
+
+def ask_all():
+    answer = ask_github(QUERY)
+    if SHOW_GRADE:
+        try:
+            answer["grade"] = ask_github(GRADE_QUERY)["data"]["user"]
+        except Exception as problem:
+            print("No grade today:", problem)
+    return answer
+
+
+def grade(g, stars):
+    """The grade of the well-known GitHub Readme Stats card, by the same formula (its calculateRank.js).
+    Each number is compared with a typical one, weighted, and added up. S is the best, C the lowest."""
+    def often(n, typical): return 1 - 2 ** -(n / typical)
+    def rare(n, typical): return n / typical / (1 + n / typical)
+    year = g["contributionsCollection"]
+    score = (2 * often(year["totalCommitContributions"], 250) + 3 * often(g["pullRequests"]["totalCount"], 50)
+             + often(g["issues"]["totalCount"], 25) + often(year["totalPullRequestReviewContributions"], 2)
+             + 4 * rare(stars, 50) + rare(g["followers"]["totalCount"], 10)) / 12
+    place = 100 * (1 - score)
+    steps = ((1, "S"), (12.5, "A+"), (25, "A"), (37.5, "A-"), (50, "B+"), (62.5, "B"), (75, "B-"), (87.5, "C+"))
+    return next((name for limit, name in steps if place <= limit), "C")
 
 
 def read_numbers(answer):
@@ -127,29 +158,53 @@ def read_numbers(answer):
     for _, count in (day for week in weeks for day in week):
         run = run + 1 if count else 0
         longest = max(longest, run)
+    stars = sum(r["stargazerCount"] for r in user["repositories"]["nodes"])
     return dict(total=calendar["totalContributions"], longest=longest, weeks=weeks[-WEEKS:],
-                repos=user["repositories"]["totalCount"],
-                stars=sum(r["stargazerCount"] for r in user["repositories"]["nodes"]))
+                repos=user["repositories"]["totalCount"], stars=stars,
+                grade=grade(answer["grade"], stars) if SHOW_GRADE and answer.get("grade") else None)
 
 
 def draw_numbers(n, height):
-    cells = [(f'{n["total"]:,}', "contributions in a year"), (str(n["longest"]), "days, longest streak"),
-             (f'{n["stars"]:,}', "stars on my repos"), (str(n["repos"]), "public repos")]
-    mid_x, mid_y = WIDTH / 2, height / 2
+    """The year leads, the three smaller facts stay quiet beside it."""
+    side = [(str(n["longest"]), "days, longest streak"), (f'{n["stars"]:,}', "stars on my repos"),
+            (str(n["repos"]), "public repos")]
+    x, step = 214, (height - 2 * PAD) / 3
+    total = f'{n["total"]:,}'
+    size = min(76, (x - PAD - 24) / text_width(total, 1, 500))      # a longer number gets smaller, so it still fits
+    low = PAD + step * 2                     # with a grade, the year stands above this line and the grade below
+    mid = (PAD + low) / 2 + 6 if n["grade"] else height / 2 + 14
     for theme, t in THEMES.items():
-        body = [f'<path d="M{mid_x} {PAD}V{height - PAD}M{PAD} {mid_y}H{WIDTH - PAD}" stroke="{t["hair"]}"/>']
-        for i, (value, label) in enumerate(cells):
-            x = PAD + 2 if i % 2 == 0 else mid_x + PAD
-            y = mid_y * (i // 2) + mid_y / 2
-            body.append(text(value, x, y + 4, 40, t["text"], 500) + text(label, x, y + 28, 14, t["muted"]))
+        body = [text(total, PAD - 2, mid, size, t["text"], 500),
+                text("contributions in a year", PAD, mid + 30, 14, t["muted"])]
+        if n["grade"]:
+            body.append(f'<path d="M{PAD} {low:.1f}H{x - 24}" stroke="{t["hair"]}"/>'
+                        + text(n["grade"], PAD, low + step / 2 + 2, 28, t["text"], 500)
+                        + text("activity grade", PAD, low + step / 2 + 22, 14, t["muted"]))
+        for i, (value, label) in enumerate(side):
+            y = PAD + step * i
+            if i:
+                body.append(f'<path d="M{x} {y:.1f}H{WIDTH - PAD}" stroke="{t["hair"]}"/>')
+            body.append(text(value, x, y + step / 2 + 2, 28, t["text"], 500)
+                        + text(label, x, y + step / 2 + 22, 14, t["muted"]))
         card("stats-numbers", "GitHub numbers", height, "".join(body), theme)
 
 
+def mix(a, b, k):
+    """Colour a, moved towards colour b by k (0 to 1)."""
+    pair = [(int(a[i:i + 2], 16), int(b[i:i + 2], 16)) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(p + (q - p) * k):02x}" for p, q in pair)
+
+
 def draw_weeks(n, height):
-    """The last 12 weeks as a small isometric city · one plate a day, taller for more contributions."""
-    hw, hh = 15.6, 9.0                      # half a plate, wide and high (true isometric)
-    ox, oy = 7 * hw + 56, 72                # the far corner
-    peak = max([c for w in n["weeks"] for _, c in w] + [1])
+    """The last 12 weeks as a small isometric city · one plate a day, taller for more contributions.
+    It runs from the oldest week, back left, to this week, front right. Three things say so:
+    the two labels, the month names on the floor, and the colour, which gets stronger towards today."""
+    hw, hh = 15.0, 8.66                     # half a plate, wide and high (true isometric)
+    ox, oy = 7 * hw + 71, 71                # the far corner
+    weeks = n["weeks"]
+    peak = max([c for w in weeks for _, c in w] + [1])
+    last = len(weeks) - 1
+    today = weeks[-1][-1][0]
 
     def at(col, row, z=0.0):
         return ox + (col - row) * hw, oy + (col + row) * hh - z
@@ -157,11 +212,34 @@ def draw_weeks(n, height):
     def poly(points, fill, extra=""):
         return f'<polygon points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in points)}" fill="{fill}"{extra}/>'
 
-    active = sum(1 for w in n["weeks"] for _, c in w if c)
+    def on_floor(s, col, row, size, fill):
+        """Text lying on the floor, along the weeks."""
+        x, y = at(col, row)
+        k = 1 / (hw * hw + hh * hh) ** .5
+        return (f'<g transform="matrix({hw * k:.4f} {hh * k:.4f} {-hw * k:.4f} {hh * k:.4f} {x:.1f} {y:.1f})">'
+                + text(s, 0, 0, size, fill, 500) + "</g>")
+
+    def day_name(iso):
+        d = date.fromisoformat(iso)
+        return f"{d.day} {d:%b}"
+
+    active = sum(1 for w in weeks for _, c in w if c)
     for theme, t in THEMES.items():
         body = [text("Last 12 weeks", PAD, 37, 18, t["text"], 500),
                 text(f"{active} active days", WIDTH - PAD, 37, 14, t["muted"], anchor="end")]
-        for col, week in enumerate(n["weeks"]):
+
+        # month names on the floor, each at the week its first day falls in
+        starts = [date.fromisoformat(w[-1][0]) for w in weeks]
+        months = [(c, d) for c, d in enumerate(starts) if c == 0 or d.month != starts[c - 1].month]
+        if len(months) > 1 and months[1][0] < 2:
+            months.pop(0)                    # the first month has no room before the next one
+        for col, first in months:
+            body.append(on_floor(f"{first:%b}", col + .1, 8.05, 14, t["muted"]))
+
+        for col, week in enumerate(weeks):
+            old = .62 * (1 - col / last) if last else 0
+            top, left, right = (mix(t[k], t["ground"], old) for k in ("top", "left", "right"))
+            blocks = []
             for day, count in week:
                 row = (date.fromisoformat(day).weekday() + 1) % 7      # Sunday first, like GitHub
                 g = .08
@@ -170,16 +248,23 @@ def draw_weeks(n, height):
                     body.append(poly([at(c, r), at(c2, r), at(c2, r2), at(c, r2)], t["plate"],
                                      f' stroke="{t["line"]}" stroke-width=".7"'))
                     continue
-                z = 5 + 45 * (count / peak) ** .6
-                body.append(poly([at(c, r2), at(c2, r2), at(c2, r2, z), at(c, r2, z)], t["left"])
-                            + poly([at(c2, r2), at(c2, r), at(c2, r, z), at(c2, r2, z)], t["right"])
-                            + poly([at(c, r, z), at(c2, r, z), at(c2, r2, z), at(c, r2, z)], t["top"]))
-        card("stats-weeks", "Contributions in the last 12 weeks", height, "".join(body), theme)
+                z = 5 + 43 * (count / peak) ** .6
+                blocks.append(poly([at(c, r2), at(c2, r2), at(c2, r2, z), at(c, r2, z)], left)
+                              + poly([at(c2, r2), at(c2, r), at(c2, r, z), at(c2, r2, z)], right)
+                              + poly([at(c, r, z), at(c2, r, z), at(c2, r2, z), at(c, r2, z)], top))
+            body += blocks
+
+        # the two ends, in words
+        body.append(text("Oldest week", PAD, 82, 14, t["text"], 500) + text(day_name(weeks[0][0][0]), PAD, 100, 14, t["muted"])
+                    + text("This week", WIDTH - PAD, 222, 14, t["accent"], 500, "end")
+                    + text(day_name(today), WIDTH - PAD, 240, 14, t["muted"], anchor="end"))
+        card("stats-weeks", "Contributions in the last 12 weeks, oldest week at the back left, this week at the front right",
+             height, "".join(body), theme)
 
 
 if __name__ == "__main__":
     (ROOT / "cards").mkdir(exist_ok=True)
-    answer = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")) if len(sys.argv) > 1 else ask_github()
+    answer = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")) if len(sys.argv) > 1 else ask_all()
     numbers = read_numbers(answer)
     draw_stack()
     draw_numbers(numbers, 262)
